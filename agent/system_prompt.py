@@ -32,6 +32,7 @@ import re
 from typing import Any, Dict, List, Optional
 
 from agent.prompt_builder import (
+    BROWSER_ENV_SECRET_TYPING_GUIDANCE,
     DEFAULT_AGENT_IDENTITY,
     EXECUTION_GUIDANCE_MODELS,
     GOOGLE_MODEL_OPERATIONAL_GUIDANCE,
@@ -464,6 +465,11 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
                 agent, "_browser_allow_env_secret_typing", False
             )
         ))
+    if (
+        getattr(agent, "_browser_allow_env_secret_typing", False)
+        and {"browser_type", "browser_exec"}.intersection(agent.valid_tool_names)
+    ):
+        stable_parts.append(BROWSER_ENV_SECRET_TYPING_GUIDANCE)
 
     nous_subscription_prompt = _r.build_nous_subscription_prompt(agent.valid_tool_names)
     if nous_subscription_prompt:

@@ -91,11 +91,14 @@ def test_browser_type_resolves_allowlisted_root_env_secret_without_returning_it(
 
     with (
         patch(
-            "tools.browser_tool._browser_env_secret_config",
+            "tools.browser_secret_typing.browser_env_secret_config",
             return_value=(True, {"LI_LOGIN_PASSWORD_MAIN"}),
         ),
-        patch("tools.browser_tool.get_hermes_home", return_value=active_home),
-        patch("tools.browser_tool.get_default_hermes_root", return_value=root_home),
+        patch("tools.browser_secret_typing.get_hermes_home", return_value=active_home),
+        patch(
+            "tools.browser_secret_typing.get_default_hermes_root",
+            return_value=root_home,
+        ),
         patch(
             "tools.browser_tool._run_browser_command",
             return_value={"success": True},
@@ -115,12 +118,15 @@ def test_browser_type_resolves_allowlisted_root_env_secret_without_returning_it(
     }
     assert secret not in raw_result
     assert mock_run.call_args.args[2] == ["@password", secret]
+    assert mock_run.call_args.kwargs["_secret_redactions"] == {
+        "LI_LOGIN_PASSWORD_MAIN": secret
+    }
 
 
 def test_browser_type_rejects_unallowlisted_env_secret_without_backend_call():
     with (
         patch(
-            "tools.browser_tool._browser_env_secret_config",
+            "tools.browser_secret_typing.browser_env_secret_config",
             return_value=(True, {"ALLOWED_LOGIN_PASSWORD"}),
         ),
         patch("tools.browser_tool._run_browser_command") as mock_run,
