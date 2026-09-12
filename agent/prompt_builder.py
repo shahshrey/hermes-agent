@@ -652,11 +652,9 @@ def computer_use_guidance(
 
     secret_safety_line = (
         "- Do NOT put passwords, API keys, or other secrets in model text or "
-        "the `text` argument. For an authentication action the user explicitly "
-        "requested, `browser_type(env_var='NAME')` may type a credential only "
-        "when `NAME` is allowlisted by `browser.env_secret_allowlist`; the value "
-        "must remain hidden from tool output and logs. Never use this for payment "
-        "data, and still stop for PIN, 2FA, CAPTCHA, or permission prompts.\n"
+        "ordinary text arguments. The separately documented browser env-secret "
+        "flow is the only exception. Never use it for payment data, and still "
+        "stop for PIN, 2FA, CAPTCHA, or permission prompts.\n"
         if allow_env_secret_typing
         else "- Do NOT type passwords, API keys, credit card numbers, or other secrets — ever.\n"
     )
@@ -763,6 +761,18 @@ def computer_use_guidance(
 
 # macOS-rendered constant for backwards compatibility (imports/tests).
 COMPUTER_USE_GUIDANCE = computer_use_guidance("darwin")
+
+BROWSER_ENV_SECRET_TYPING_GUIDANCE = (
+    "# Browser env-secret typing\n"
+    "For a login the user explicitly requested, keep credential values out of "
+    "model text and ordinary tool arguments. With `browser_type`, pass only "
+    "`env_var='NAME'`. With `browser_exec`, pass `env_vars=['NAME']`, import "
+    "`os`, and use `os.environ['NAME']` only as the direct value to an input helper. Names "
+    "must exactly match `browser.env_secret_allowlist`. Never print, inspect, "
+    "persist, or log a resolved value. This exception does not cover payment "
+    "data, PINs, 2FA codes, CAPTCHAs, passwords the user did not ask you to "
+    "enter, or permission prompts."
+)
 
 # ---------------------------------------------------------------------------
 # Mid-turn steering (/steer) — out-of-band user messages

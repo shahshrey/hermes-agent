@@ -197,6 +197,24 @@ class TestExecutionGuidanceInjection:
             "deepseek/deepseek-v4-pro", valid_tool_names=())
 
 
+class TestBrowserEnvSecretTypingGuidance:
+    def test_injected_for_browser_exec_when_enabled(self):
+        agent = _make_agent(
+            valid_tool_names=["browser_exec"],
+            _browser_allow_env_secret_typing=True,
+        )
+        stable = _stable_prompt(agent)
+        assert "# Browser env-secret typing" in stable
+        assert "env_vars=['NAME']" in stable
+
+    def test_not_injected_when_disabled(self):
+        agent = _make_agent(
+            valid_tool_names=["browser_type"],
+            _browser_allow_env_secret_typing=False,
+        )
+        assert "# Browser env-secret typing" not in _stable_prompt(agent)
+
+
 class TestNamedProfileHintIntegration:
     """The same defect through the REAL resolution chain (#72894).
 

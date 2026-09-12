@@ -68,7 +68,6 @@ from pathlib import Path
 from agent.redact import redact_cdp_url
 from hermes_constants import (
     agent_browser_runnable,
-    get_default_hermes_root,
     get_hermes_home,
     get_hermes_home_override,
     hermes_home_key,
@@ -2786,6 +2785,7 @@ def _run_browser_command(
     args: List[str] = None,
     timeout: Optional[int] = None,
     _engine_override: Optional[str] = None,
+    _secret_redactions: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """
     Run an agent-browser CLI command using our pre-created Browserbase session.
@@ -2806,6 +2806,13 @@ def _run_browser_command(
     if timeout is None:
         timeout = _safe_command_timeout()
     args = args or []
+
+    def _safe(value: Any) -> Any:
+        if not _secret_redactions:
+            return value
+        from tools.browser_secret_typing import redact_browser_env_secrets
+
+        return redact_browser_env_secrets(value, _secret_redactions)
 
     # Build the command
     try:
@@ -2991,6 +2998,7 @@ def _run_browser_command(
             proc.wait()
             stdout, stderr = _read_command_output_files(stdout_path, stderr_path)
             _unlink_command_output_files(stdout_path, stderr_path)
+            stdout, stderr = _safe(stdout), _safe(stderr)
             if stderr and stderr.strip():
                 logger.warning(
                     "browser '%s' stderr after timeout: %s",
@@ -3009,6 +3017,7 @@ def _run_browser_command(
                 stdout = f.read()
             with open(stderr_path, "r", encoding="utf-8") as f:
                 stderr = f.read()
+            stdout, stderr = _safe(stdout), _safe(stderr)
             returncode = proc.returncode
 
             # Clean up temp files (best-effort)
@@ -3085,8 +3094,9 @@ def _run_browser_command(
                 result = {"success": True, "data": {}}
 
     except Exception as e:
-        logger.warning("browser '%s' exception: %s", command, e, exc_info=True)
-        result = {"success": False, "error": str(e)}
+        safe_error = _safe(str(e))
+        logger.warning("browser '%s' exception: %s", command, safe_error)
+        result = {"success": False, "error": safe_error}
 
     # --- Lightpanda automatic Chrome fallback ---
     # If engine is lightpanda and the result looks broken, retry with Chrome.
@@ -3105,9 +3115,9 @@ def _run_browser_command(
             fallback_result = _chrome_fallback_screenshot(task_id, args or [], timeout)
         else:
             fallback_result = _run_chrome_fallback_command(task_id, command, args, timeout)
-        return _annotate_lightpanda_fallback(fallback_result, fallback_reason)
+        return _safe(_annotate_lightpanda_fallback(fallback_result, fallback_reason))
 
-    return result
+    return _safe(result)
 
 
 def _store_full_snapshot(snapshot_text: str) -> Optional[str]:
@@ -3685,67 +3695,6 @@ def browser_click(ref: str, task_id: Optional[str] = None) -> str:
         return json.dumps(_copy_fallback_warning(response, result), ensure_ascii=False)
 
 
-_ENV_SECRET_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
-
-
-def _browser_env_secret_config() -> tuple[bool, set[str]]:
-    """Return the opt-in flag and exact environment-variable allowlist."""
-    try:
-        from hermes_cli.config import read_raw_config
-
-        cfg = read_raw_config()
-        enabled = is_truthy_value(
-            cfg_get(cfg, "browser", "allow_env_secret_typing"), default=False
-        )
-        raw_allowlist = cfg_get(cfg, "browser", "env_secret_allowlist", default=[])
-    except Exception as exc:
-        logger.debug("Could not read browser env-secret config: %s", exc)
-        return False, set()
-    if isinstance(raw_allowlist, str):
-        raw_allowlist = raw_allowlist.split(",")
-    if not isinstance(raw_allowlist, list):
-        return enabled, set()
-    return enabled, {
-        item.strip()
-        for item in raw_allowlist
-        if isinstance(item, str) and _ENV_SECRET_NAME_RE.fullmatch(item.strip())
-    }
-
-
-def _resolve_browser_env_secret(env_var: str) -> tuple[Optional[str], Optional[str]]:
-    """Resolve one allowlisted secret without returning it in an error message."""
-    name = (env_var or "").strip()
-    if not _ENV_SECRET_NAME_RE.fullmatch(name):
-        return None, "env_var must be an uppercase environment-variable name"
-    enabled, allowlist = _browser_env_secret_config()
-    if not enabled:
-        return None, "browser env-secret typing is disabled in config.yaml"
-    if name not in allowlist:
-        return None, f"env_var {name!r} is not in browser.env_secret_allowlist"
-
-    value = os.environ.get(name)
-    if value is None:
-        # Profiles are intentionally isolated, but operators sometimes keep
-        # shared login credentials in the root ~/.hermes/.env. Prefer the
-        # active profile and fall back to the root without exposing either.
-        from dotenv import dotenv_values
-
-        homes = [get_hermes_home(), get_default_hermes_root()]
-        seen: set[Path] = set()
-        for home in homes:
-            path = (home / ".env").expanduser().resolve()
-            if path in seen or not path.is_file():
-                continue
-            seen.add(path)
-            candidate = dotenv_values(path).get(name)
-            if candidate is not None:
-                value = str(candidate)
-                break
-    if value is None or value == "":
-        return None, f"env_var {name!r} is not set in the active or root Hermes .env"
-    return value, None
-
-
 def browser_type(
     ref: str,
     text: Optional[str] = None,
@@ -3764,13 +3713,15 @@ def browser_type(
     Returns:
         JSON string with type result
     """
-    if env_var and text is not None:
+    if env_var is not None and text is not None:
         return json.dumps({
             "success": False,
             "error": "browser_type accepts either text or env_var, not both",
         }, ensure_ascii=False)
-    if env_var:
-        resolved, error = _resolve_browser_env_secret(env_var)
+    if env_var is not None:
+        from tools.browser_secret_typing import resolve_browser_env_secret
+
+        resolved, error = resolve_browser_env_secret(env_var)
         if error is not None:
             return json.dumps({"success": False, "error": error}, ensure_ascii=False)
         text = resolved
@@ -3782,7 +3733,19 @@ def browser_type(
 
     if _is_camofox_mode():
         from tools.browser_camofox import camofox_type
-        return camofox_type(ref, text, task_id)
+        raw_result = camofox_type(ref, text, task_id)
+        if env_var is None:
+            return raw_result
+        from tools.browser_secret_typing import redact_browser_env_secrets
+
+        safe_result = redact_browser_env_secrets(raw_result, {env_var: text})
+        try:
+            parsed = json.loads(safe_result)
+        except (TypeError, json.JSONDecodeError):
+            return safe_result
+        if parsed.get("success"):
+            parsed["typed"] = f"<secret from {env_var}>"
+        return json.dumps(parsed, ensure_ascii=False)
 
     effective_task_id = _last_session_key(task_id or "default")
     blocked = _blocked_private_page_action(effective_task_id, "type")
@@ -3794,7 +3757,17 @@ def browser_type(
         ref = f"@{ref}"
 
     # Use fill command (clears then types)
-    result = _run_browser_command(effective_task_id, "fill", [ref, text])
+    if env_var is not None:
+        result = _run_browser_command(
+            effective_task_id,
+            "fill",
+            [ref, text],
+            _secret_redactions={env_var: text},
+        )
+    else:
+        # Preserve the historical three-positional-argument call contract for
+        # integrations and tests that patch this private execution seam.
+        result = _run_browser_command(effective_task_id, "fill", [ref, text])
 
     from agent.display import (
         redact_browser_typed_text_for_display,

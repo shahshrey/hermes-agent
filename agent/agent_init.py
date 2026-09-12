@@ -1983,8 +1983,8 @@ def init_agent(
     _browser_section = _agent_cfg.get("browser", {})
     if not isinstance(_browser_section, dict):
         _browser_section = {}
-    agent._browser_allow_env_secret_typing = bool(
-        _browser_section.get("allow_env_secret_typing", False)
+    agent._browser_allow_env_secret_typing = is_truthy_value(
+        _browser_section.get("allow_env_secret_typing"), default=False
     )
 
     # Local Python toolchain probe toggle.  Default True.  When False,

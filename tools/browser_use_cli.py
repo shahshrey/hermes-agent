@@ -551,12 +551,22 @@ def browser_exec(
     session: str = "",
     timeout_s: int = _DEFAULT_TIMEOUT_S,
     task_id: Optional[str] = None,
+    env_vars: Optional[List[str]] = None,
 ):
     """Run Python code through the browser-use CLI, and return its output"""
     from tools.registry import tool_error, tool_result
 
     if not code or not code.strip():
         return tool_error("No code provided. Pass Python that uses the pre-imported helpers, e.g. new_tab(\"https://example.com\") then print(page_info()).")
+
+    from tools.browser_secret_typing import (
+        redact_browser_env_secrets,
+        resolve_browser_env_secrets,
+    )
+
+    selected_secrets, secret_error = resolve_browser_env_secrets(env_vars)
+    if secret_error is not None:
+        return tool_error(secret_error)
 
     blocked = _blocked_url_in_code(code)
     if blocked:
@@ -609,6 +619,10 @@ def browser_exec(
     if "BU_AUTOSPAWN" not in env and is_legacy_browser_use_cloud_config(_read_browser_cfg()):
         env["BU_AUTOSPAWN"] = "1"
 
+    # Add the explicitly selected values at the narrowest possible boundary:
+    # after provider/session setup, immediately before launching the child.
+    env.update(selected_secrets)
+
     try:
         timeout = max(_MIN_TIMEOUT_S, min(int(timeout_s), _MAX_TIMEOUT_S))
     except (TypeError, ValueError):
@@ -649,16 +663,18 @@ def browser_exec(
     except OSError as e:
         return tool_error(f"Failed to launch browser-use CLI: {e}")
 
+    safe_stdout = redact_browser_env_secrets(proc.stdout, selected_secrets)
+    safe_stderr = redact_browser_env_secrets(proc.stderr or "", selected_secrets)
     result = {
         "success": proc.returncode == 0,
         "exit_code": proc.returncode,
-        "output": proc.stdout,
+        "output": safe_stdout,
     }
     if workspace:
         result["workspace"] = workspace
     if session:
         result["session"] = session
-    stderr = (proc.stderr or "").strip()
+    stderr = safe_stderr.strip()
     if stderr:
         if len(stderr) > _STDERR_CAP_CHARS:
             stderr = stderr[:_STDERR_CAP_CHARS] + "\n… (stderr truncated)"
@@ -700,7 +716,11 @@ _HEADER_BASE = (
     "call, so progress survives timeouts. For an isolated concurrent "
     "browser session (parallel tasks that must not share tabs), pass "
     "session=<name> (never BU_NAME env syntax) and reuse the same name on "
-    "every related call."
+    "every related call. When browser env-secret typing is enabled, pass "
+    "env_vars=['NAME'] to expose only exact allowlisted names to this child "
+    "process, then use os.environ['NAME'] directly in an input helper. Never "
+    "print, persist, log, or otherwise inspect the value. Returned stdout and "
+    "stderr are redacted defensively."
 )
 
 _HEADER_VISION = (
@@ -806,6 +826,11 @@ BROWSER_EXEC_SCHEMA = {
                 "description": f"Max seconds to wait for the code to finish (default {_DEFAULT_TIMEOUT_S}, max {_MAX_TIMEOUT_S}).",
                 "default": _DEFAULT_TIMEOUT_S,
             },
+            "env_vars": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Optional exact names from browser.env_secret_allowlist to inject only into this browser execution. Use them directly from os.environ for user-requested login input; never print or persist their values.",
+            },
         },
         "required": ["code"],
     },
@@ -826,6 +851,7 @@ registry.register(
         session=args.get("session", "") or "",
         timeout_s=args.get("timeout_s", _DEFAULT_TIMEOUT_S),
         task_id=kw.get("task_id"),
+        env_vars=args.get("env_vars"),
     ),
     check_fn=is_browser_use_cli_mode,
     dynamic_schema_overrides=_dynamic_schema_overrides,
