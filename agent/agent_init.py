@@ -1976,6 +1976,17 @@ def init_agent(
     # single turn; the runtime already executes such batches concurrently.
     agent._parallel_tool_call_guidance = bool(_agent_section.get("parallel_tool_call_guidance", True))
 
+    # Opt-in browser credential typing. The model names an allowlisted .env
+    # variable; the browser tool resolves it server-side so the value never
+    # enters the prompt or tool output. Default False preserves the hard safety
+    # boundary for every profile that has not explicitly enabled it.
+    _browser_section = _agent_cfg.get("browser", {})
+    if not isinstance(_browser_section, dict):
+        _browser_section = {}
+    agent._browser_allow_env_secret_typing = bool(
+        _browser_section.get("allow_env_secret_typing", False)
+    )
+
     # Local Python toolchain probe toggle.  Default True.  When False,
     # the probe is skipped entirely (no subprocess calls, no system-prompt
     # line).  Useful for users on exotic setups where the probe heuristics

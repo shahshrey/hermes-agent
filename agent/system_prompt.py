@@ -459,7 +459,11 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
     # macOS-only wording (Mac, Space, cmd+s).
     if "computer_use" in agent.valid_tool_names:
         from agent.prompt_builder import computer_use_guidance
-        stable_parts.append(computer_use_guidance())
+        stable_parts.append(computer_use_guidance(
+            allow_env_secret_typing=getattr(
+                agent, "_browser_allow_env_secret_typing", False
+            )
+        ))
 
     nous_subscription_prompt = _r.build_nous_subscription_prompt(agent.valid_tool_names)
     if nous_subscription_prompt:

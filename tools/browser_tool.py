@@ -68,6 +68,7 @@ from pathlib import Path
 from agent.redact import redact_cdp_url
 from hermes_constants import (
     agent_browser_runnable,
+    get_default_hermes_root,
     get_hermes_home,
     get_hermes_home_override,
     hermes_home_key,
@@ -2203,7 +2204,7 @@ BROWSER_TOOL_SCHEMAS = [
     },
     {
         "name": "browser_type",
-        "description": "Type text into an input field identified by its ref ID. Clears the field first, then types the new text. Requires browser_navigate and browser_snapshot to be called first.",
+        "description": "Type text into an input field identified by its ref ID. Clears the field first, then types the new text. Pass either `text` or an allowlisted `env_var`; `env_var` resolves server-side and never exposes the secret value to the model or tool output. Requires browser_navigate and browser_snapshot to be called first.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -2214,9 +2215,13 @@ BROWSER_TOOL_SCHEMAS = [
                 "text": {
                     "type": "string",
                     "description": "The text to type into the field"
+                },
+                "env_var": {
+                    "type": "string",
+                    "description": "Optional allowlisted environment-variable name whose value should be typed without exposing it. Requires browser.allow_env_secret_typing=true and membership in browser.env_secret_allowlist. Mutually exclusive with text."
                 }
             },
-            "required": ["ref", "text"]
+            "required": ["ref"]
         }
     },
     {
@@ -3680,18 +3685,101 @@ def browser_click(ref: str, task_id: Optional[str] = None) -> str:
         return json.dumps(_copy_fallback_warning(response, result), ensure_ascii=False)
 
 
-def browser_type(ref: str, text: str, task_id: Optional[str] = None) -> str:
+_ENV_SECRET_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
+
+
+def _browser_env_secret_config() -> tuple[bool, set[str]]:
+    """Return the opt-in flag and exact environment-variable allowlist."""
+    try:
+        from hermes_cli.config import read_raw_config
+
+        cfg = read_raw_config()
+        enabled = is_truthy_value(
+            cfg_get(cfg, "browser", "allow_env_secret_typing"), default=False
+        )
+        raw_allowlist = cfg_get(cfg, "browser", "env_secret_allowlist", default=[])
+    except Exception as exc:
+        logger.debug("Could not read browser env-secret config: %s", exc)
+        return False, set()
+    if isinstance(raw_allowlist, str):
+        raw_allowlist = raw_allowlist.split(",")
+    if not isinstance(raw_allowlist, list):
+        return enabled, set()
+    return enabled, {
+        item.strip()
+        for item in raw_allowlist
+        if isinstance(item, str) and _ENV_SECRET_NAME_RE.fullmatch(item.strip())
+    }
+
+
+def _resolve_browser_env_secret(env_var: str) -> tuple[Optional[str], Optional[str]]:
+    """Resolve one allowlisted secret without returning it in an error message."""
+    name = (env_var or "").strip()
+    if not _ENV_SECRET_NAME_RE.fullmatch(name):
+        return None, "env_var must be an uppercase environment-variable name"
+    enabled, allowlist = _browser_env_secret_config()
+    if not enabled:
+        return None, "browser env-secret typing is disabled in config.yaml"
+    if name not in allowlist:
+        return None, f"env_var {name!r} is not in browser.env_secret_allowlist"
+
+    value = os.environ.get(name)
+    if value is None:
+        # Profiles are intentionally isolated, but operators sometimes keep
+        # shared login credentials in the root ~/.hermes/.env. Prefer the
+        # active profile and fall back to the root without exposing either.
+        from dotenv import dotenv_values
+
+        homes = [get_hermes_home(), get_default_hermes_root()]
+        seen: set[Path] = set()
+        for home in homes:
+            path = (home / ".env").expanduser().resolve()
+            if path in seen or not path.is_file():
+                continue
+            seen.add(path)
+            candidate = dotenv_values(path).get(name)
+            if candidate is not None:
+                value = str(candidate)
+                break
+    if value is None or value == "":
+        return None, f"env_var {name!r} is not set in the active or root Hermes .env"
+    return value, None
+
+
+def browser_type(
+    ref: str,
+    text: Optional[str] = None,
+    task_id: Optional[str] = None,
+    env_var: Optional[str] = None,
+) -> str:
     """
     Type text into an input field.
 
     Args:
         ref: Element reference (e.g., "@e3")
-        text: Text to type
+        text: Text to type. Mutually exclusive with env_var.
+        env_var: Allowlisted .env variable to resolve and type server-side.
         task_id: Task identifier for session isolation
 
     Returns:
         JSON string with type result
     """
+    if env_var and text is not None:
+        return json.dumps({
+            "success": False,
+            "error": "browser_type accepts either text or env_var, not both",
+        }, ensure_ascii=False)
+    if env_var:
+        resolved, error = _resolve_browser_env_secret(env_var)
+        if error is not None:
+            return json.dumps({"success": False, "error": error}, ensure_ascii=False)
+        text = resolved
+    if text is None:
+        return json.dumps({
+            "success": False,
+            "error": "browser_type requires text or env_var",
+        }, ensure_ascii=False)
+
     if _is_camofox_mode():
         from tools.browser_camofox import camofox_type
         return camofox_type(ref, text, task_id)
@@ -3713,7 +3801,11 @@ def browser_type(ref: str, text: str, task_id: Optional[str] = None) -> str:
         redact_tool_args_for_display,
     )
 
-    display_text = (redact_tool_args_for_display("browser_type", {"text": text}) or {})["text"]
+    display_text = (
+        f"<secret from {env_var}>"
+        if env_var
+        else (redact_tool_args_for_display("browser_type", {"text": text}) or {})["text"]
+    )
 
     if result.get("success"):
         response = {
@@ -5422,7 +5514,12 @@ registry.register(
     name="browser_type",
     toolset="browser",
     schema=_BROWSER_SCHEMA_MAP["browser_type"],
-    handler=lambda args, **kw: browser_type(ref=args.get("ref", ""), text=args.get("text", ""), task_id=kw.get("task_id")),
+    handler=lambda args, **kw: browser_type(
+        ref=args.get("ref", ""),
+        text=args.get("text"),
+        env_var=args.get("env_var"),
+        task_id=kw.get("task_id"),
+    ),
     check_fn=check_browser_requirements,
     emoji="⌨️",
 )
