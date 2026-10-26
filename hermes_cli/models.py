@@ -2031,6 +2031,24 @@ def _credential_fingerprint(provider: str) -> str:
         from hermes_cli.codex_models import codex_catalog_credential_identity
 
         parts.append(f"codex_identity={codex_catalog_credential_identity()}")
+    elif provider == "cursor":
+        # Cursor credentials are stored in the profile auth store. Its mtime changes when
+        # request counters or status metadata are written, but that is not an account change.
+        # Hash the credential identity instead of using the file mtime so routine auth-store
+        # writes cannot invalidate a known-good model catalog. The secret is never persisted.
+        try:
+            import hashlib
+            from hermes_cli.auth import read_credential_pool
+
+            for entry in read_credential_pool("cursor"):
+                if not isinstance(entry, dict):
+                    continue
+                token = str(entry.get("access_token") or entry.get("api_key") or "")
+                identity = "|".join((str(entry.get("id") or ""), token, str(entry.get("base_url") or "")))
+                digest = hashlib.blake2b(identity.encode("utf-8"), digest_size=16).hexdigest()
+                parts.append(f"cursor_credential={digest}")
+        except Exception:
+            pass
     else:
         try:
             from hermes_constants import get_hermes_home

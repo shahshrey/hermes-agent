@@ -162,10 +162,29 @@ class TestProviderModelsSWR:
             assert mod.cached_provider_model_ids("openai-codex", non_blocking=True) == []
         spawn.assert_called_once_with("openai-codex")
 
+    def test_cursor_auth_store_mtime_does_not_bust_catalog(self, tmp_path, monkeypatch):
+        import hermes_cli.models as mod
+
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        auth_path = tmp_path / "auth.json"
+        auth_path.write_text("{}", encoding="utf-8")
+        credential = [{"id": "cursor-1", "access_token": "secret", "base_url": "https://api.cursor.com"}]
+        monkeypatch.setattr("hermes_cli.auth.read_credential_pool", lambda provider: credential if provider == "cursor" else [])
+
+        first = mod._credential_fingerprint("cursor")
+        os.utime(auth_path, ns=(2_000_000_000, 2_000_000_000))
+        second = mod._credential_fingerprint("cursor")
+        assert second == first
+
+        credential[0]["access_token"] = "rotated-secret"
+        assert mod._credential_fingerprint("cursor") != first
+
+
     def test_force_refresh_bypasses_swr(self):
         import hermes_cli.models as mod
 
         cache = {"openrouter": self._cache_entry(["m1"], age_seconds=7200)}
+
         with patch.object(mod, "_load_provider_models_cache", return_value=cache), \
              patch.object(mod, "_credential_fingerprint", return_value="fp"), \
              patch.object(mod, "_save_provider_models_cache"), \
